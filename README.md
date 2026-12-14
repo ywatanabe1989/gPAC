@@ -221,7 +221,7 @@ print(f"Distribution entropy: {distribution_entropy:.3f}")
 ### Scientific Features
 - **Permutation testing**: Statistical validation with n_perm surrogates
 - **Z-score normalization**: Automatic statistical significance testing
-- **Modulation Index**: Tort-style MI, (log N - H)/log N with 18 phase bins, using soft phase binning and per-bin amplitude sums (see below)
+- **Modulation Index**: Tort-style MI, (log N - H)/log N with 18 phase bins, using soft phase binning and per-bin amplitude sums by default, or Tort's per-bin means with `amp_aggregation="mean"` (see below)
 - **Differentiability**: autograd gradients for the amplitude and the phase path (see below)
 - **Amplitude distributions**: Optional phase preference analysis for clinical applications
 
@@ -247,13 +247,53 @@ What is verified (`tests/gpac/test_differentiability.py`):
 
 `tests/gpac/test_tort_mi_oracle.py` compares gPAC with an independent float64 Tort MI.
 
-- gPAC sums the amplitude in each phase bin. Tort's MI averages it. If the phase occupancy is not
-  uniform, gPAC's MI is above 0 even for a constant amplitude. In the test case it is 0.149, where
-  Tort gives 0. For band-limited signals the offset is small but systematic: about +7e-4 on
-  20-s windows.
+- By default (`amp_aggregation="sum"`) gPAC sums the amplitude in each phase bin. Tort's MI
+  averages it. If the phase occupancy is not uniform, gPAC's MI is above 0 even for a constant
+  amplitude. In the test case it is 0.149, where Tort gives 0. For band-limited signals the offset
+  is small but systematic: about +7e-4 on 20-s windows. `amp_aggregation="mean"` removes it
+  (see "MI options" below).
 - Soft binning differs from hard binning by less than 6e-4 in the same tests.
 - The z-score is `(MI - mean_s) / (sqrt(var_s + 1e-10) + 1e-10)`, which floors the surrogate SD at
   1e-5. On long windows with weak coupling, where surrogate SDs are about 1e-5, |z| shrinks.
+
+### MI options (opt-in)
+
+Two options change how the MI is computed. Both default to the historical behaviour, so existing
+results stay reproducible bit for bit; set them explicitly when you want the other behaviour.
+
+```python
+pac = PAC(seq_len, fs, amp_aggregation="mean", zero_channel="nan")
+out = pac(x)
+out["amp_aggregation"], out["zero_channel"]   # ("mean", "nan"); also in pac.options
+```
+
+`amp_aggregation`: `"sum"` (default) or `"mean"`
+
+- `"sum"` sums the amplitude per phase bin, then normalises to a distribution.
+- `"mean"` averages the amplitude per phase bin (Tort et al., 2010), then normalises and computes
+  KL / log N. Phase occupancy no longer inflates the MI: the constant-amplitude case above gives
+  0 instead of 0.149, and against the independent Tort oracle the mean absolute MI error falls
+  from 7.1e-4 to 2.3e-5 (`tests/gpac/test_tort_mi_oracle_mean.py`). Peak cells and preferred
+  phases agree with Tort for both settings.
+- Use `"mean"` for new analyses, for comparisons with other Tort-MI implementations, and whenever
+  phase occupancy is uneven (non-sinusoidal or short rhythms, short windows). Keep `"sum"` only to
+  reproduce results computed with gPAC <= 0.3.x.
+- Caveat: with soft binning, a bin next to an occupied one borrows the samples near their shared
+  edge. When whole bins are empty (phases confined to part of the circle), `"mean"` gives a lower
+  MI than Tort (0.226 vs 0.262 in the test with 9 of 18 bins empty).
+
+`zero_channel`: `"as_is"` (default) or `"nan"`
+
+- `"as_is"` processes an all-zero channel like any other. Its MI is 1.0 (maximal) and its z is 0,
+  so a dropout filled with zeros looks like strong coupling.
+- `"nan"` returns NaN for `pac`, `pac_z` and the amplitude distributions of every
+  channel/segment whose input window is all zero or flat (standard deviation at most 1e-6 times
+  its mean absolute value, which is independent of the signal's units), and wherever an amplitude
+  envelope is identically zero (`ModulationIndex`, including its surrogates).
+- Use `"nan"` whenever missing data may be zero-filled, then drop or impute NaN results
+  downstream. Note that NaN propagates through means: use `nanmean` when averaging.
+
+Store both settings with your results; every result dict carries them.
 
 ## 🤝 Contributing
 

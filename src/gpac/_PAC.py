@@ -25,6 +25,7 @@ import torch.nn as nn
 
 from .core._BandPassFilter import BandPassFilter
 from .core._Hilbert import Hilbert
+from .core._mi_options import fill_nan, flat_window_mask, validate_mi_options
 from .core._ModulationIndex import ModulationIndex
 
 
@@ -73,7 +74,21 @@ def set_deterministic(seed: Optional[int] = 42) -> None:
 
 
 class PAC(nn.Module):
-    """PAC calculator for large VRAM systems."""
+    """PAC calculator for large VRAM systems.
+
+    Opt-in MI options (defaults keep the historical outputs bit-for-bit):
+
+    amp_aggregation : {"sum", "mean"}
+        "sum" (default) sums amplitude per phase bin; "mean" averages it as in
+        Tort et al. (2010), so uneven phase occupancy does not inflate MI.
+    zero_channel : {"as_is", "nan"}
+        "as_is" (default) processes all-zero channels normally (MI = 1.0,
+        z = 0). "nan" returns NaN for pac, pac_z and amplitude distributions
+        of any channel/segment whose input is all zero or flat (std <=
+        1e-6 * mean|x|) or whose amplitude envelope is identically zero.
+
+    Both settings are returned in every result dict and by ``options``.
+    """
 
     def __init__(
         self,
@@ -100,6 +115,8 @@ class PAC(nn.Module):
         hard_selection: bool = False,
         random_seed: Optional[int] = 42,
         deterministic: bool = False,
+        amp_aggregation: str = "sum",
+        zero_channel: str = "as_is",
     ):
         # Parameter Validation
         if seq_len <= 0:
@@ -110,6 +127,7 @@ class PAC(nn.Module):
             raise ValueError(
                 f"random_seed must be an integer or None, got {type(random_seed)}"
             )
+        validate_mi_options(amp_aggregation, zero_channel)
         # if pha_start_hz >= pha_end_hz:
         #     raise ValueError(f"pha_start_hz must be < pha_end_hz")
 
@@ -133,6 +151,8 @@ class PAC(nn.Module):
         self.surrogate_chunk_size = surrogate_chunk_size
         self.trainable = trainable
         self.random_seed = random_seed
+        self.amp_aggregation = amp_aggregation
+        self.zero_channel = zero_channel
 
         # Initialize random generator for reproducible permutations
         if self.random_seed is not None:
@@ -175,7 +195,11 @@ class PAC(nn.Module):
 
         # Modulation Index
         self.mi_calculator = ModulationIndex(
-            n_bins=self.n_bins, temperature=0.01, fp16=fp16
+            n_bins=self.n_bins,
+            temperature=0.01,
+            fp16=fp16,
+            amp_aggregation=amp_aggregation,
+            zero_channel=zero_channel,
         )
 
         self.to(self.device)
@@ -194,6 +218,14 @@ class PAC(nn.Module):
 
         if len(self.device_ids) > 1:
             self = nn.DataParallel(self, device_ids=self.device_ids)
+
+    @property
+    def options(self) -> Dict[str, str]:
+        """The opt-in MI settings, to store alongside results."""
+        return {
+            "amp_aggregation": self.amp_aggregation,
+            "zero_channel": self.zero_channel,
+        }
 
     @property
     def pha_bands_hz(self):
@@ -295,6 +327,12 @@ class PAC(nn.Module):
                 else None
             )
 
+        if self.zero_channel == "nan":
+            flat = flat_window_mask(x)
+            pac_values = fill_nan(pac_values, flat)
+            pac_z = fill_nan(pac_z, flat)
+            amplitude_distributions = fill_nan(amplitude_distributions, flat)
+
         return {
             "pac": pac_values,
             "phase_bands_hz": self.pha_bands_hz,
@@ -309,6 +347,7 @@ class PAC(nn.Module):
             "phase_bin_edges": (
                 self.mi_calculator.phase_bins if compute_distributions else None
             ),
+            **self.options,
         }
 
     def _compute_mi_vectorized(self, phase, amplitude, compute_distributions=False):
@@ -432,6 +471,7 @@ class PAC(nn.Module):
             "fp16_enabled": self.fp16,
             "compiled": self.compiled,
             "trainable": self.trainable,
+            **self.options,
             "strategy": ("ultra_aggressive" if total_vram >= 60 else "aggressive"),
         }
 

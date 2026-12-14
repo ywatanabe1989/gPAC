@@ -5,7 +5,29 @@ All notable changes to gpu-pac will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2025-09-01
+## [0.4.0] - 2026-12-14
+
+### Added
+- `amp_aggregation` option for `PAC` and `ModulationIndex`: `"sum"` (default, unchanged) or
+  `"mean"` (Tort et al., 2010: mean amplitude per phase bin). `"mean"` removes the occupancy bias
+  of `"sum"` (constant amplitude with uneven phase occupancy: MI 0.149 -> 0) and brings the MI
+  within 2.3e-5 (mean absolute error) of an independent Tort implementation, against 7.1e-4 for
+  `"sum"`. Applies to soft binning, both chunking paths and the surrogates.
+- `zero_channel` option for `PAC` and `ModulationIndex`: `"as_is"` (default, unchanged) or
+  `"nan"`, which returns NaN for MI, z, surrogates and amplitude distributions of all-zero or flat
+  channels/windows instead of MI = 1.0 and z = 0.
+- Both settings are returned in every result dict, in `ModulationIndex.compute_surrogates`, in
+  `PAC.get_memory_info()`, and as `PAC.options` / `ModulationIndex.options`.
+
+### Unchanged
+- Default outputs are bit-identical to the previous main branch (cab38d4); the fixture is
+  `tests/gpac/fixtures/default_outputs.npz`.
+
+### Notes
+- 0.4.0 was never published (PyPI ends at 0.3.4; the package metadata stayed 0.3.4). The
+  random-seed work drafted for 0.4.0 on 2025-09-01, below, is first released in this version.
+
+### Random seed (drafted 2025-09-01)
 
 ### Added
 - **Random Seed Functionality**: Reproducible permutation testing for scientific reproducibility

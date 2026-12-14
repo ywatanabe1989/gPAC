@@ -16,6 +16,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ._mi_options import (
+    bin_means,
+    bin_occupancy,
+    fill_nan,
+    validate_mi_options,
+    validate_shapes,
+    zero_amplitude_mask,
+)
+
 
 class ModulationIndex(nn.Module):
     """
@@ -27,8 +36,17 @@ class ModulationIndex(nn.Module):
     Uses differentiable soft binning with softmax for gradient-based optimization.
     """
 
+    # Chunks below this size (GB) use one broadcast product; larger ones fall
+    # back to a per-phase-band einsum. Both give the same per-bin sums.
+    dense_chunk_limit_gb = 30
+
     def __init__(
-        self, n_bins: int = 18, temperature: float = 0.01, fp16: bool = False
+        self,
+        n_bins: int = 18,
+        temperature: float = 0.01,
+        fp16: bool = False,
+        amp_aggregation: str = "sum",
+        zero_channel: str = "as_is",
     ) -> None:
         """
         Initialize ModulationIndex calculator with soft binning for differentiability.
@@ -39,12 +57,23 @@ class ModulationIndex(nn.Module):
         temperature : float
             Temperature parameter for soft binning (default: 0.01)
             Lower values approach hard binning while maintaining differentiability
+        amp_aggregation : {"sum", "mean"}
+            "sum" (default, historical): amplitude summed per phase bin.
+            "mean": amplitude averaged per bin (Tort et al., 2010), so uneven
+            phase occupancy does not inflate MI. See ``gpac.core._mi_options``.
+        zero_channel : {"as_is", "nan"}
+            "as_is" (default): an all-zero amplitude gives MI = 1.0.
+            "nan": MI, distributions and surrogates are NaN where the
+            amplitude envelope is identically zero (MI undefined).
         """
         super().__init__()
         if n_bins <= 0:
             raise ValueError(f"n_bins must be positive, got {n_bins}")
         if temperature <= 0:
             raise ValueError(f"temperature must be positive, got {temperature}")
+        validate_mi_options(amp_aggregation, zero_channel)
+        self.amp_aggregation = amp_aggregation
+        self.zero_channel = zero_channel
 
         self.n_bins = n_bins
         self.epsilon = 1e-5 if fp16 else 1e-10
@@ -146,31 +175,20 @@ class ModulationIndex(nn.Module):
                 mi_per_segment_tensor.device
             ),
             "phase_bin_edges": self.phase_bins.to(mi_per_segment_tensor.device),
+            **self.options,
+        }
+
+    @property
+    def options(self) -> Dict[str, str]:
+        """The opt-in MI settings, to store alongside results."""
+        return {
+            "amp_aggregation": self.amp_aggregation,
+            "zero_channel": self.zero_channel,
         }
 
     def _validate_shapes(self, phase_shape, amplitude_shape):
         """Validate shape compatibility between phase and amplitude."""
-        batch, channels, freqs_phase, segments, time = phase_shape
-        batch_amp, channels_amp, freqs_amplitude, segments_amp, time_amp = (
-            amplitude_shape
-        )
-
-        if batch != batch_amp:
-            raise ValueError(
-                f"Batch size mismatch: phase={batch}, amplitude={batch_amp}"
-            )
-        if channels != channels_amp:
-            raise ValueError(
-                f"Channel size mismatch: phase={channels}, amplitude={channels_amp}"
-            )
-        if time != time_amp:
-            raise ValueError(
-                f"Time dimension mismatch: phase={time}, amplitude={time_amp}"
-            )
-        if segments != segments_amp:
-            raise ValueError(
-                f"Segment dimension mismatch: phase={segments}, amplitude={segments_amp}"
-            )
+        validate_shapes(phase_shape, amplitude_shape)
 
     def _phase_binning(self, phase: torch.Tensor) -> torch.Tensor:
         """Assign phases to bins using differentiable soft binning."""
@@ -239,6 +257,10 @@ class ModulationIndex(nn.Module):
                 freqs_amplitude,
                 self.n_bins,
             )
+        if self.zero_channel == "nan":
+            zero = zero_amplitude_mask(amplitude)
+            mi_tensor = fill_nan(mi_tensor, zero)
+            amp_dists_tensor = fill_nan(amp_dists_tensor, zero)
         return mi_tensor, amp_dists_tensor
 
     def _compute_mi_vectorized(
@@ -283,13 +305,7 @@ class ModulationIndex(nn.Module):
 
         if compute_distributions:
             amp_distributions = torch.zeros(
-                (
-                    batch_channels,
-                    segments,
-                    freqs_phase,
-                    freqs_amplitude,
-                    n_bins,
-                ),
+                (batch_channels, segments, freqs_phase, freqs_amplitude, n_bins),
                 device=weights.device,
                 dtype=dtype,
             )
@@ -300,19 +316,15 @@ class ModulationIndex(nn.Module):
             batch_channels, freqs_phase, segments, time, freqs_amplitude
         )
         bytes_per_element = 2 if self.fp16 else 4
+        if self.amp_aggregation == "mean":
+            occupancy = bin_occupancy(weights)
 
         for amp_start in range(0, freqs_amplitude, chunk_size):
             amp_end = min(amp_start + chunk_size, freqs_amplitude)
             amp_chunk = amplitude[:, amp_start:amp_end]
 
             amp_dist_per_seg = torch.zeros(
-                (
-                    batch_channels,
-                    freqs_phase,
-                    amp_chunk.shape[1],
-                    segments,
-                    n_bins,
-                ),
+                (batch_channels, freqs_phase, amp_chunk.shape[1], segments, n_bins),
                 device=weights.device,
                 dtype=dtype,
             )
@@ -326,7 +338,7 @@ class ModulationIndex(nn.Module):
                 * bytes_per_element
             ) / 1e9
 
-            if chunk_memory_gb < 30:
+            if chunk_memory_gb < self.dense_chunk_limit_gb:
                 weights_exp = weights.unsqueeze(2)
                 amp_exp = amp_chunk.unsqueeze(1).unsqueeze(-1)
                 weighted_distributions = weights_exp * amp_exp
@@ -338,6 +350,9 @@ class ModulationIndex(nn.Module):
                         "bast,bstn->basn", amp_chunk, pha_weights
                     )
 
+            if self.amp_aggregation == "mean":
+                amp_dist_per_seg = bin_means(amp_dist_per_seg, occupancy)
+
             amp_sum_per_seg = amp_dist_per_seg.sum(dim=-1, keepdim=True)
             amp_dist_per_seg_norm = amp_dist_per_seg / (amp_sum_per_seg + self.epsilon)
             amp_dist_per_seg_norm = torch.clamp(amp_dist_per_seg_norm, min=self.epsilon)
@@ -346,7 +361,6 @@ class ModulationIndex(nn.Module):
             neg_entropy_per_seg = (amp_dist_per_seg_norm * log_p_per_seg).sum(dim=-1)
             mi_per_seg_vals = 1 + neg_entropy_per_seg / self.uniform_entropy
 
-            # Correct assignment: [batch_channels, segments, freqs_phase, freqs_amplitude]
             mi_per_segment[:, :, :, amp_start:amp_end] = mi_per_seg_vals.permute(
                 0, 3, 1, 2
             )
@@ -437,7 +451,6 @@ class ModulationIndex(nn.Module):
         # cut-point RNG below is unchanged, so pac_z is bit-for-bit equal.
         weights_vectorized = self._compute_weights(phase)
 
-        # Fix surrogate assignment to match new shape
         for start_idx in range(0, n_perm, chunk_size):
             end_idx = min(start_idx + chunk_size, n_perm)
             current_chunk = end_idx - start_idx
@@ -475,14 +488,6 @@ class ModulationIndex(nn.Module):
                 surrogate_sum_sq += surrogate_mi**2
 
                 if return_surrogates:
-                    # Fix: add dimension 5 for n_perm
-                    if surrogates is None:
-                        surrogates = torch.zeros(
-                            *surrogate_mi.shape,
-                            n_perm,
-                            device=phase.device,
-                            dtype=phase.dtype,
-                        )
                     surrogates[..., start_idx + perm_idx] = surrogate_mi
 
         surrogate_mean = surrogate_sum / n_perm
@@ -498,6 +503,7 @@ class ModulationIndex(nn.Module):
             "surrogate_std": surrogate_std,
             "pac_z": pac_z,
             "surrogates": surrogates,
+            **self.options,
         }
 
 
