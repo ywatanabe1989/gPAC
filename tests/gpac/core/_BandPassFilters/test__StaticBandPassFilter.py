@@ -90,10 +90,6 @@ def test_nyquist_validation():
         )
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="fp16 conv1d on CPU intermittently stalls >10 min on CI runners; fp16 targets GPUs",
-)
 def test_fp16_mode():
     """Test FP16 precision mode."""
     filt = StaticBandPassFilter(
