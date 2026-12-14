@@ -42,13 +42,16 @@ def outputs():
 @pytest.mark.parametrize("key", FIXTURE_KEYS)
 def test_default_outputs_equal_pre_change_fixture(outputs, key):
     """Bit-identical where the fixture was written; the tolerance only absorbs
-    BLAS/FFT differences between machines."""
+    float differences between torch builds. z = (MI - mean) / SD divides by a
+    surrogate SD of ~1e-3 (10 short permutations), so it amplifies those
+    ~1e-6 MI differences to ~1e-3 (measured 2e-3 on a CI runner)."""
     # Arrange
     expected = np.load(FIXTURE)[key]
+    atol = 1e-2 if key.endswith("_z") else 1e-6
     # Act
     got = outputs[str(DEFAULT)][key]
     # Assert
-    assert np.allclose(got, expected, rtol=1e-5, atol=1e-6)
+    assert np.allclose(got, expected, rtol=1e-5, atol=atol)
 
 
 @pytest.mark.parametrize("key", FIXTURE_KEYS)
