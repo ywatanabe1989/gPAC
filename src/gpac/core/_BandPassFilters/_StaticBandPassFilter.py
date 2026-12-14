@@ -401,7 +401,14 @@ class StaticBandPassFilter(nn.Module):
         x_flat = x.view(-1, seq_len)
 
         x_flat = x_flat.to(self.filter_kernels.device)
-        if self.fp16:
+        # Half-precision conv1d is a GPU feature. On CPU it gives no benefit and
+        # can stall for many minutes, so CPU runs filter in float32.
+        use_half = self.fp16 and x_flat.is_cuda
+        kernels = self.filter_kernels
+        if self.fp16 and not use_half:
+            kernels = kernels.float()
+            x_flat = x_flat.float()
+        if use_half:
             x_flat = x_flat.half()
 
         x_viewed = x_flat.unsqueeze(1)
@@ -410,7 +417,7 @@ class StaticBandPassFilter(nn.Module):
         # Forward filtering
         filtered = F.conv1d(
             x_expanded,
-            self.filter_kernels,
+            kernels,
             groups=self.n_filters,
             padding=self._padding,
         )
@@ -418,7 +425,7 @@ class StaticBandPassFilter(nn.Module):
         # Zero-phase filtering (forward-backward)
         filtered_backward = F.conv1d(
             filtered.flip(-1),
-            self.filter_kernels,
+            kernels,
             groups=self.n_filters,
             padding=self._padding,
         ).flip(-1)
