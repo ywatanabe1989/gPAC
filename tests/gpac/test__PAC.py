@@ -265,7 +265,6 @@ def test_pac_compute_distributions():
         pha_n_bands=3,
         amp_n_bands=3,
         n_perm=None,  # No surrogates for this test
-        enable_caching=False,  # Disable caching to avoid issues
     )
 
     if torch.cuda.is_available():
