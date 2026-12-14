@@ -9,6 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +39,9 @@ jobs:
         flake8 src/ tests/ --count --exit-zero --max-complexity=10 --max-line-length=88 --statistics
 
     - name: Test with pytest
+      env:
+        # settrace-based coverage makes torch.compile paths crawl on 3.12
+        COVERAGE_CORE: sysmon
       run: |
         pytest tests/ -v --cov=src --cov-report=xml
 
