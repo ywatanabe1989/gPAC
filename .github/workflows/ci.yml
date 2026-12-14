@@ -43,7 +43,7 @@ jobs:
         # settrace-based coverage makes torch.compile paths crawl on 3.12
         COVERAGE_CORE: sysmon
       run: |
-        pytest tests/ -v --timeout=600 --cov=src --cov-report=xml
+        pytest tests/ -v --timeout=600 --timeout-method=thread --cov=src --cov-report=xml
 
   build:
     runs-on: ubuntu-latest

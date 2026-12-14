@@ -31,4 +31,4 @@ jobs:
 
     - name: Run pytest
       run: |
-        pytest --timeout=600
+        pytest --timeout=600 --timeout-method=thread
