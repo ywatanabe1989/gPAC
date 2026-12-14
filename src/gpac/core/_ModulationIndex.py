@@ -265,7 +265,15 @@ class ModulationIndex(nn.Module):
         batch_channels, freqs_phase, segments, time, n_bins = weights.shape
         _, freqs_amplitude, _, _ = amplitude.shape
 
-        dtype = torch.float16 if self.fp16 else torch.float32
+        # Output follows the input precision (float32 inputs -> float32, as
+        # before). Hard-coding float32 here silently truncated float64 inputs
+        # and made float64 gradcheck impossible.
+        if self.fp16:
+            dtype = torch.float16
+        else:
+            dtype = torch.promote_types(
+                torch.promote_types(weights.dtype, amplitude.dtype), torch.float32
+            )
 
         mi_per_segment = torch.zeros(
             (batch_channels, segments, freqs_phase, freqs_amplitude),

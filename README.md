@@ -14,9 +14,9 @@
 
 `gPAC` is a PyTorch-based package for efficient computation of Phase-Amplitude Coupling (PAC) using Modulation Index (MI) with GPU acceleration. It provides:
 
-- **341.8x speedup** over TensorPAC (tested on real benchmarks)
+- **341.8x speedup** over TensorPAC (developer-reported; the ratio depends on band count, surrogate count, precision, hardware, and whether transfer and warmup are counted)
 - **Smart memory management** with auto/chunked/sequential strategies
-- **Full differentiability** for deep learning integration
+- **Differentiable MI** (autograd through filter, Hilbert and MI; see [Differentiability](#differentiability) for what this does and does not mean)
 - **Production-ready** with comprehensive tests and examples
 - **High correlation with TensorPAC** (0.81 ± 0.04 across diverse PAC configurations)
 
@@ -221,9 +221,39 @@ print(f"Distribution entropy: {distribution_entropy:.3f}")
 ### Scientific Features
 - **Permutation testing**: Statistical validation with n_perm surrogates
 - **Z-score normalization**: Automatic statistical significance testing
-- **Modulation Index**: Standard MI calculation with 18 phase bins
-- **Full differentiability**: Gradient support for deep learning applications
+- **Modulation Index**: Tort-style MI, (log N - H)/log N with 18 phase bins, using soft phase binning and per-bin amplitude sums (see below)
+- **Differentiability**: autograd gradients for the amplitude and the phase path (see below)
 - **Amplitude distributions**: Optional phase preference analysis for clinical applications
+
+### Differentiability
+
+What is verified (`tests/gpac/test_differentiability.py`):
+
+- Phases are assigned to the 18 bins by a softmax over `-|phase - centre| / 0.01`, not by a hard
+  histogram. Gradients therefore reach both the amplitude and the phase, and float64
+  `torch.autograd.gradcheck` passes for both paths of `ModulationIndex`.
+- The phase-path gradient is close to zero for most samples. With a temperature of 0.01 rad,
+  samples more than 0.05 rad from a bin edge get about 1e-5 of the gradient of samples within
+  0.01 rad of an edge. In practice the gradient is carried by the amplitude path and by the few
+  samples near bin edges.
+- `|.|` and `fmod` make the MI non-differentiable at bin centres and at +-pi (a set of measure zero).
+- `PAC` itself computes in float32 (the Hilbert transform casts to float32). float64 input to
+  `PAC` raises, so end-to-end float64 gradcheck is not possible. `ModulationIndex` keeps float64
+  when given float64 inputs.
+- The surrogate z-score is also differentiable with respect to the input, but the circular-shift
+  cut points are random integers and are not differentiated.
+
+### Differences from Tort et al. (2010)
+
+`tests/gpac/test_tort_mi_oracle.py` compares gPAC with an independent float64 Tort MI.
+
+- gPAC sums the amplitude in each phase bin. Tort's MI averages it. If the phase occupancy is not
+  uniform, gPAC's MI is above 0 even for a constant amplitude. In the test case it is 0.149, where
+  Tort gives 0. For band-limited signals the offset is small but systematic: about +7e-4 on
+  20-s windows.
+- Soft binning differs from hard binning by less than 6e-4 in the same tests.
+- The z-score is `(MI - mean_s) / (sqrt(var_s + 1e-10) + 1e-10)`, which floors the surrogate SD at
+  1e-5. On long windows with weak coupling, where surrogate SDs are about 1e-5, |z| shrinks.
 
 ## 🤝 Contributing
 
