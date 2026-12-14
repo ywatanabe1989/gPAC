@@ -2,7 +2,6 @@ import os
 import sys
 
 # ----------------------------------------
-
 from pathlib import Path
 
 __FILE__ = os.path.abspath(__file__)
@@ -12,6 +11,9 @@ _project_root = Path(__file__).parent.parent
 _src_path = _project_root / "src"
 if str(_src_path) not in sys.path:
     sys.path.insert(0, str(_src_path))
+# Project root, so tests can share helpers via `from tests.gpac.<module> import`
+if str(_project_root) not in sys.path:
+    sys.path.append(str(_project_root))
 
 
 # File: tests/conftest.py
@@ -49,11 +51,11 @@ def pytest_collect_file(file_path):
         try:
             content = Path(file_path).read_text()
             if "def test_" not in content:
-                return None
+                return
             print(file_path)
         except:
             pass
-    return None
+    return
 
 
 # def pytest_collect_file(parent, file_path):

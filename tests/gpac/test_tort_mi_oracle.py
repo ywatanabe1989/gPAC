@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Oracle tests: gPAC's modulation index against an independent Tort MI.
 
-The oracle is a plain NumPy/SciPy float64 implementation of Tort et al. (2010):
-hard phase bins (18, edges linspace(-pi, pi, 19)), mean amplitude per bin,
-P = mean / sum(mean), MI = (log N - H(P)) / log N. It shares no code with gPAC.
+The oracle (``tort_oracle.py``) is a plain NumPy/SciPy float64 implementation
+of Tort et al. (2010): hard phase bins (18, edges linspace(-pi, pi, 19)), mean
+amplitude per bin, P = mean / sum(mean), MI = (log N - H(P)) / log N. It shares
+no code with gPAC.
 
 Levels tested separately:
 
@@ -11,7 +12,8 @@ Levels tested separately:
   amplitude arrays, so any difference comes from the MI definition/numerics.
 * End to end: ``gpac.PAC`` on raw signals vs an independent SciPy pipeline
   (Butterworth filtfilt + scipy.signal.hilbert + Tort MI) on the same bands.
-* Surrogate z: tested apart from raw MI, with the cut points reproduced.
+* Surrogate z: ``test_tort_mi_oracle_surrogate_z.py``.
+* ``amp_aggregation='mean'``: ``test_tort_mi_oracle_mean.py``.
 
 Thresholds are regression bounds around the values measured when these tests
 were written; the measured numbers are printed (run with ``-s``).
@@ -21,87 +23,19 @@ import numpy as np
 import pytest
 import torch
 from gpac import PAC
-from gpac.core._ModulationIndex import ModulationIndex
-from scipy.signal import butter, filtfilt, hilbert
 
-N_BINS = 18
-FS = 400.0
-BIN_WIDTH = 2 * np.pi / N_BINS
-BIN_CENTRES = np.linspace(-np.pi, np.pi, N_BINS + 1)[:-1] + BIN_WIDTH / 2
-
-
-# ----------------------------------------------------------------------------
-# Independent oracle (float64, hard bins, bin means)
-# ----------------------------------------------------------------------------
-def tort_distribution(phase, amp, n_bins=N_BINS):
-    edges = np.linspace(-np.pi, np.pi, n_bins + 1)
-    idx = np.clip(np.digitize(phase, edges) - 1, 0, n_bins - 1)
-    means = np.zeros(n_bins)
-    for j in range(n_bins):
-        sel = idx == j
-        if sel.any():
-            means[j] = amp[sel].mean()
-    total = means.sum()
-    return means / total if total > 0 else np.full(n_bins, np.nan)
-
-
-def tort_mi(phase, amp, n_bins=N_BINS):
-    p = tort_distribution(phase, amp, n_bins)
-    if np.isnan(p).any():
-        return np.nan
-    nz = p > 0
-    h = -(p[nz] * np.log(p[nz])).sum()
-    return (np.log(n_bins) - h) / np.log(n_bins)
-
-
-def hard_sum_mi(phase, amp, n_bins=N_BINS):
-    """Hard bins but bin SUMS (gPAC's aggregation): isolates the occupancy term."""
-    edges = np.linspace(-np.pi, np.pi, n_bins + 1)
-    idx = np.clip(np.digitize(phase, edges) - 1, 0, n_bins - 1)
-    sums = np.bincount(idx, weights=amp, minlength=n_bins)
-    p = sums / sums.sum()
-    nz = p > 0
-    return (np.log(n_bins) + (p[nz] * np.log(p[nz])).sum()) / np.log(n_bins)
-
-
-def scipy_phase_amp(x, band, fs=FS, order=4):
-    b, a = butter(order, [band[0] / (fs / 2), band[1] / (fs / 2)], btype="band")
-    analytic = hilbert(filtfilt(b, a, x))
-    return np.angle(analytic), np.abs(analytic)
-
-
-def gpac_mi(phase, amp, temperature=0.01):
-    mi = ModulationIndex(n_bins=N_BINS, temperature=temperature)
-    ph = torch.as_tensor(phase, dtype=torch.float32).reshape(1, 1, 1, 1, -1)
-    am = torch.as_tensor(amp, dtype=torch.float32).reshape(1, 1, 1, 1, -1)
-    out = mi(ph, am, compute_distributions=True)
-    return out["mi"].item(), out["amplitude_distributions"].reshape(-1).numpy()
-
-
-def preferred_phase(dist):
-    """Circular mean of the bin centres weighted by the distribution."""
-    return float(np.angle(np.sum(dist * np.exp(1j * BIN_CENTRES))))
-
-
-def angular_error(a, b):
-    return float(abs(np.angle(np.exp(1j * (a - b)))))
-
-
-def coupled_signal(
-    depth, f_pha=6.0, f_amp=100.0, phi=0.0, dur=20.0, noise=0.1, seed=0, fs=FS
-):
-    """f_amp carrier whose envelope peaks where the f_pha phase equals phi.
-
-    For x = cos(2 pi f t) the Hilbert phase is 2 pi f t, and the envelope
-    1 + depth * cos(2 pi f_pha t - phi) peaks at that phase = phi.
-    """
-    rng = np.random.default_rng(seed)
-    t = np.arange(int(fs * dur)) / fs
-    slow = np.cos(2 * np.pi * f_pha * t)
-    env = 1.0 + depth * np.cos(2 * np.pi * f_pha * t - phi)
-    fast = 0.3 * env * np.sin(2 * np.pi * f_amp * t)
-    return slow + fast + noise * rng.standard_normal(t.size)
-
+from tests.gpac.tort_oracle import (
+    BIN_WIDTH,
+    FS,
+    angular_error,
+    coupled_signal,
+    gpac_mi,
+    hard_sum_mi,
+    preferred_phase,
+    scipy_phase_amp,
+    tort_distribution,
+    tort_mi,
+)
 
 # ----------------------------------------------------------------------------
 # MI stage: identical phase/amplitude inputs
@@ -286,18 +220,24 @@ def _nonuniform_occupancy():
     return ph, np.ones_like(ph)
 
 
-@pytest.mark.xfail(
+SUM_XFAIL = pytest.mark.xfail(
     strict=True,
     reason=(
-        "gPAC sums amplitude per phase bin instead of averaging it (Tort 2010 uses "
-        "the bin mean), so non-uniform phase occupancy alone yields MI > 0."
+        "amp_aggregation='sum' (default) sums amplitude per phase bin instead of "
+        "averaging it (Tort 2010 uses the bin mean), so non-uniform phase "
+        "occupancy alone yields MI > 0. amp_aggregation='mean' fixes this."
     ),
 )
-def test_constant_amplitude_nonuniform_occupancy_matches_tort_zero():
+
+
+@pytest.mark.parametrize(
+    "amp_aggregation", [pytest.param("sum", marks=SUM_XFAIL), "mean"]
+)
+def test_constant_amplitude_nonuniform_occupancy_matches_tort_zero(amp_aggregation):
     # Arrange
     ph, am = _nonuniform_occupancy()
     # Act
-    got = gpac_mi(ph, am)[0]
+    got = gpac_mi(ph, am, amp_aggregation=amp_aggregation)[0]
     # Assert
     assert got == pytest.approx(tort_mi(ph, am), abs=1e-3)
 
@@ -431,152 +371,3 @@ def test_end_to_end_comodulogram_correlation_above_075(end_to_end):
     ok = r > 0.75
     # Assert
     assert ok
-
-
-# ----------------------------------------------------------------------------
-# Surrogate z, tested separately from raw MI
-# ----------------------------------------------------------------------------
-def _cut_points(n_perm, time, chunk, seed):
-    g = torch.Generator()
-    g.manual_seed(seed)
-    out = []
-    for start in range(0, n_perm, chunk):
-        n = min(chunk, n_perm - start)
-        out.extend(int(c) for c in torch.randint(1, time, (n,), generator=g))
-    return out
-
-
-Z_DEPTHS = [0.0, 0.1, 0.2, 0.4, 0.8]
-
-
-def noise_coupled_signal(depth, phi=0.0, dur=10.0, seed=0, fs=FS):
-    """Non-periodic coupling: a 6 Hz narrow-band noise rhythm modulates 100 Hz.
-
-    Circular-shift surrogates only break coupling when the phase signal is not
-    strictly periodic, so the surrogate tests use this generator.
-    """
-    rng = np.random.default_rng(seed)
-    t = np.arange(int(fs * dur)) / fs
-    b, a = butter(4, [4.5 / (fs / 2), 7.5 / (fs / 2)], btype="band")
-    slow = filtfilt(b, a, rng.standard_normal(t.size))
-    slow /= slow.std()
-    theta = np.angle(hilbert(slow))
-    env = 1.0 + depth * np.cos(theta - phi)
-    fast = 0.3 * env * np.sin(2 * np.pi * 100.0 * t)
-    return slow + fast + 0.1 * rng.standard_normal(t.size)
-
-
-def _z_case(x, n_perm=200, chunk=20, seed=42):
-    ph, _ = scipy_phase_amp(x, (4.5, 7.5))
-    _, am = scipy_phase_amp(x, (87.5, 112.5))
-    mi = ModulationIndex(n_bins=N_BINS, temperature=0.01)
-    pht = torch.tensor(ph, dtype=torch.float32).reshape(1, 1, 1, 1, -1)
-    amt = torch.tensor(am, dtype=torch.float32).reshape(1, 1, 1, 1, -1)
-    mi0 = mi(pht, amt)["mi"]
-    g = torch.Generator()
-    g.manual_seed(seed)
-    res = mi.compute_surrogates(
-        pht, amt, n_perm=n_perm, chunk_size=chunk, pac_values=mi0, generator=g
-    )
-    cuts = _cut_points(n_perm, ph.size, chunk, seed)
-    s = np.array([gpac_mi(ph, np.roll(am, -c))[0] for c in cuts])
-    s_t = np.array([tort_mi(ph, np.roll(am, -c)) for c in cuts])
-    return dict(
-        z=res["pac_z"].item(),
-        z_formula=(mi0.item() - s.mean()) / (np.sqrt(s.var() + 1e-10) + 1e-10),
-        z_plain=(mi0.item() - s.mean()) / s.std(),
-        z_tort=(tort_mi(ph, am) - s_t.mean()) / s_t.std(),
-        sd=s.std(),
-    )
-
-
-@pytest.fixture(scope="module")
-def surrogate_z():
-    """gPAC z vs oracle z computed from the same 200 cut points.
-
-    Oracle variants: gPAC MI with gPAC's z formula (incl. its SD floor
-    sqrt(var + 1e-10)), gPAC MI with the plain population SD, and Tort MI.
-    """
-    rows = []
-    for k, depth in enumerate(Z_DEPTHS):
-        r = _z_case(noise_coupled_signal(depth, seed=20 + k))
-        r["depth"] = depth
-        rows.append(r)
-        print(
-            f"\n[z] depth={depth} surrogate SD={r['sd']:.2e} z_gPAC={r['z']:.3f} "
-            f"oracle(gPAC MI, gPAC formula)={r['z_formula']:.3f} "
-            f"oracle(gPAC MI, plain SD)={r['z_plain']:.3f} "
-            f"oracle(Tort)={r['z_tort']:.3f}"
-        )
-    return rows
-
-
-def test_surrogate_z_equals_oracle_with_same_cuts_and_formula(surrogate_z):
-    # Arrange
-    diffs = [
-        abs(r["z"] - r["z_formula"]) / max(1.0, abs(r["z_formula"]))
-        for r in surrogate_z
-    ]
-    # Act
-    worst = max(diffs)
-    print(f"\n[z] max relative |z_gPAC - z_oracle| = {worst:.2e}")
-    # Assert
-    assert worst < 2e-2
-
-
-def test_surrogate_z_exceeds_3_whenever_coupling_is_planted(surrogate_z):
-    # Arrange
-    zs = [r["z"] for r in surrogate_z if r["depth"] > 0]
-    # Act
-    weakest = min(zs)
-    # Assert
-    assert weakest > 3.0
-
-
-def test_surrogate_z_is_within_2_without_coupling(surrogate_z):
-    # Arrange
-    z0 = [r["z"] for r in surrogate_z if r["depth"] == 0][0]
-    # Act
-    inside = abs(z0) < 2.0
-    # Assert
-    assert inside
-
-
-def test_surrogate_z_detection_agrees_with_tort_z(surrogate_z):
-    """Same significant/non-significant call (z > 1.96) as the Tort oracle."""
-    # Arrange
-    rows = surrogate_z
-    # Act
-    agree = [(r["z"] > 1.96) == (r["z_tort"] > 1.96) for r in rows]
-    # Assert
-    assert all(agree)
-
-
-@pytest.fixture(scope="module")
-def tiny_surrogate_sd():
-    """Strictly periodic, uncoupled 10 s signal: surrogate SD ~4e-6 < 1e-5."""
-    r = _z_case(coupled_signal(0.0, 6.0, 100.0, 0.0, dur=10.0, seed=10))
-    print(
-        f"\n[z SD floor] surrogate SD={r['sd']:.2e} z_gPAC={r['z']:.3f} "
-        f"z with plain SD={r['z_plain']:.3f}"
-    )
-    return r
-
-
-def test_surrogate_sd_is_below_floor_in_tiny_sd_case(tiny_surrogate_sd):
-    # Arrange
-    sd = tiny_surrogate_sd["sd"]
-    # Act
-    below = sd < 1e-5
-    # Assert
-    assert below
-
-
-def test_surrogate_sd_floor_deflates_abs_z(tiny_surrogate_sd):
-    """sqrt(var + 1e-10) floors the SD at 1e-5, so |z| shrinks when SD < 1e-5."""
-    # Arrange
-    r = tiny_surrogate_sd
-    # Act
-    ratio = abs(r["z"]) / abs(r["z_plain"])
-    # Assert
-    assert ratio < 0.5
