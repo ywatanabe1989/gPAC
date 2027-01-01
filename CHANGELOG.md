@@ -31,6 +31,8 @@ which was tagged on GitHub but never uploaded to PyPI.
 - Surrogates reuse the phase-bin weights across permutations instead of recomputing them.
 
 ### Fixed
+- `psutil` is now a dependency. `import gpac` needs it, but only the `testing` extra installed it, so
+  the import failed after a plain `pip install gpu-pac`.
 - `ModulationIndex` keeps float64 when given float64 input; it was silently reduced to float32.
 - With `fp16=True` on a CPU, filtering runs in float32; half precision there could stall for minutes.
 

@@ -32,6 +32,7 @@ dependencies = [
     "scipy",
     "torchaudio",
     "matplotlib",
+    "psutil",
 ]
 
 [project.optional-dependencies]
