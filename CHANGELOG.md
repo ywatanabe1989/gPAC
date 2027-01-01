@@ -5,7 +5,10 @@ All notable changes to gpu-pac will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-12-14
+## [0.5.0] - 2027-01-01
+
+First version on PyPI after 0.3.4. It contains everything below plus the random-seed work of 0.4.0,
+which was tagged on GitHub but never uploaded to PyPI.
 
 ### Added
 - `amp_aggregation` option for `PAC` and `ModulationIndex`: `"sum"` (default, unchanged) or
@@ -18,16 +21,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   channels/windows instead of MI = 1.0 and z = 0.
 - Both settings are returned in every result dict, in `ModulationIndex.compute_surrogates`, in
   `PAC.get_memory_info()`, and as `PAC.options` / `ModulationIndex.options`.
+- `deterministic` option for `PAC` and the function `gpac.set_deterministic`, which set PyTorch's
+  deterministic mode and seed its global random generator.
+- `phase_bin_edges` in the `PAC` result when `compute_distributions=True`.
+
+### Changed
+- Coming from 0.3.4: surrogates are seeded by default (`random_seed=42`), so z-scores repeat from
+  run to run. `random_seed=None` restores unseeded surrogates.
+- Surrogates reuse the phase-bin weights across permutations instead of recomputing them.
+
+### Fixed
+- `ModulationIndex` keeps float64 when given float64 input; it was silently reduced to float32.
+- With `fp16=True` on a CPU, filtering runs in float32; half precision there could stall for minutes.
 
 ### Unchanged
 - Default outputs are bit-identical to the previous main branch (cab38d4); the fixture is
   `tests/gpac/fixtures/default_outputs.npz`.
 
-### Notes
-- 0.4.0 was never published (PyPI ends at 0.3.4; the package metadata stayed 0.3.4). The
-  random-seed work drafted for 0.4.0 on 2025-09-01, below, is first released in this version.
+## [0.4.0] - 2025-09-01
 
-### Random seed (drafted 2025-09-01)
+GitHub tag only, never on PyPI. Its package metadata still said 0.3.4.
 
 ### Added
 - **Random Seed Functionality**: Reproducible permutation testing for scientific reproducibility
@@ -138,6 +151,7 @@ This implementation enables reproducible PAC research while maintaining full bac
 - Automatic precision management (fp16/fp32)
 - Rich examples and documentation
 
+[0.5.0]: https://github.com/ywatanabe1989/gPAC/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ywatanabe1989/gPAC/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ywatanabe1989/gPAC/releases/tag/v0.3.0
 [0.2.1]: https://github.com/ywatanabe1989/gPAC/releases/tag/v0.2.1
