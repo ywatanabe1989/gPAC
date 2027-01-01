@@ -1,11 +1,16 @@
 name: Release
 
+# Build check only. Uploading to PyPI is done by publish.yml alone.
+
 on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     
     steps:
@@ -28,10 +33,3 @@ jobs:
     - name: Check package
       run: |
         twine check dist/*
-    
-    - name: Publish to PyPI
-      env:
-        TWINE_USERNAME: __token__
-        TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-      run: |
-        twine upload dist/*
